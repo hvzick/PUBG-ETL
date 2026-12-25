@@ -122,17 +122,17 @@ The schema defines:
 
 ### 6. Transform and load Silver tables
 
-Run `3. silver.ipynb` from the top so it reads the CSV, rebuilds the three Silver DataFrames, and then runs the MySQL load cell. The loader appends in parent-to-child order: matches, rosters, then participants.
+Run `3. silver.ipynb` from the top so it reads the CSV, rebuilds the three Silver DataFrames, and then runs the MySQL load cell. The loader appends only rows whose primary keys are not already present, in parent-to-child order: matches, rosters, then participants. Existing rows are left unchanged, so rerunning after a partial or complete load is safe.
 
 The DataFrame column names must match the MySQL table columns. Match duration and participant survival time are kept in seconds. UTC timestamps are converted to timezone-naive UTC values for MySQL `DATETIME` columns.
 
-The load uses `if_exists="append"`; it does not update existing rows or migrate table schemas. Loading the same primary keys again can fail with a duplicate-key error.
+The load uses `if_exists="append"`; it does not update existing rows or migrate table schemas. The loader checks the existing primary keys before appending.
 
 ## Troubleshooting
 
 - **Missing `PUBG_API_KEY`**: Add it to the project-root `.env`, then rerun the extraction setup cell.
 - **Unknown column during `to_sql`**: Compare the DataFrame columns with the actual table using `SHOW CREATE TABLE silver_matches;` (and the other Silver tables if needed). `CREATE TABLE IF NOT EXISTS` does not alter a table that already exists. Migrate or recreate an outdated schema only after confirming that existing data can be discarded or backed up.
-- **Duplicate primary key during load**: The Silver loader appends rows. Do not rerun it against already-loaded data unless you have implemented an upsert or otherwise prepared the target tables.
+- **Duplicate primary key during load**: The loader skips keys already in the tables. If a duplicate still occurs, check for duplicate keys inside the transformed DataFrame or another process loading the same rows concurrently.
 - **Database connection failure**: Confirm MySQL is running, the database exists, and the `DB_*` values in `.env` are correct.
 - **CSV not found in a notebook**: Set the notebook working directory to the ETL project folder. The converter itself locates its input and output relative to its script file.
 - **No telemetry CSV generated**: Confirm that `raw_pubg_data/` contains at least one `telemetry_*.json` file, then rerun `python convert_pubg_telemetry.py`.

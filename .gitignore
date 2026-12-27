@@ -1,7 +1,6 @@
 .env
 
 # Downloaded and generated PUBG data
-raw_pubg_data/
 pubg_participants.csv
 pubg_telemetry.csv
 

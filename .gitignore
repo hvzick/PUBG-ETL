@@ -1,8 +1,11 @@
 .env
-
-# Downloaded and generated PUBG data
-pubg_participants.csv
-pubg_telemetry.csv
-
-# Local Copilot modernization runtime files
-.github/modernize/.runtime/
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+/Bronze Layer/
+/Silver Layer/
+/Gold Layer/
+/raw_pubg_data/
+/pubg_participants.csv
+/pubg_telemetry.csv

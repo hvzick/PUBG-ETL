@@ -9,3 +9,6 @@ __pycache__/
 /raw_pubg_data/
 /pubg_participants.csv
 /pubg_telemetry.csv
+
+# Local runtime files
+/.github/modernize/.runtime/

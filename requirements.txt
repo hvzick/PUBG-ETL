@@ -1,0 +1,7 @@
+jupyter
+numpy
+pandas
+PyMySQL
+python-dotenv
+requests
+SQLAlchemy

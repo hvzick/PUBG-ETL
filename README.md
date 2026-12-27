@@ -1,29 +1,98 @@
-# PUBG ETL
+# PUBG ETL Data Engineering Project
 
-This project extracts PUBG match data, transforms it through Bronze and Silver layers, and builds Gold dimensions and a player-match fact table. Match and participant data is processed by the notebooks and Python converter in this repository. Raw and generated data files are local outputs and are not committed.
+## Project overview
 
-## Workflow
+This project demonstrates a Python ETL pipeline that ingests PUBG match data and moves it through a Medallion Architecture:
 
-1. **Extract** match and telemetry JSON with [`1. load.ipynb`](./1.%20load.ipynb).
-2. **Flatten** match metadata, participant statistics, and roster details into `pubg_participants.csv` with [`convert_pubg_matches.py`](./convert_pubg_matches.py).
-3. **Inspect and transform** participant data with [`2. bronze.ipynb`](./2.%20bronze.ipynb) and [`3. silver.ipynb`](./3.%20silver.ipynb). The Silver notebook creates normalized match, roster, and participant tables, writes CSVs to `Silver Layer/`, and loads them into MySQL.
-4. **Build Gold dimensions and facts** with [`4. gold.ipynb`](./4.%20gold.ipynb). It writes dimension and fact CSVs to `Gold Layer/` and loads the Gold star schema into MySQL.
+- **Bronze:** download raw match JSON and flatten participant, match, and roster attributes.
+- **Silver:** normalize the data into relational match, roster, and participant tables in MySQL.
+- **Gold:** generate star-schema dimensions and a player-match fact table, then load the Gold tables into MySQL.
 
-Run commands from the ETL project folder unless otherwise noted. The extraction notebook uses a relative `raw_pubg_data` path.
+The pipeline uses MySQL for persistence and CSV files as intermediate and export artifacts.
 
-## Requirements
+## Architecture and data flow
 
-Use Python 3.9 or newer. Install the packages used by the notebooks:
-
-```powershell
-python -m pip install requests python-dotenv pandas numpy sqlalchemy pymysql
+```mermaid
+flowchart LR
+    API["PUBG API"] --> LOAD["1. load.ipynb<br/>Download match JSON"]
+    LOAD --> BRONZE["Bronze Layer/<br/>Raw JSON"]
+    BRONZE --> CONVERT["convert_pubg_matches.py<br/>Flatten match and participant data"]
+    CONVERT --> PARTICIPANTS["pubg_participants.csv"]
+    PARTICIPANTS --> INSPECT["2. bronze.ipynb<br/>Inspect source DataFrame"]
+    PARTICIPANTS --> SILVER["3. silver.ipynb<br/>Normalize and load"]
+    SILVER --> SM["silver_matches"]
+    SILVER --> SR["silver_rosters"]
+    SILVER --> SP["silver_participants"]
+    SILVER --> SILVERCSV["Silver Layer/*.csv"]
+    SM --> GOLD["4. gold.ipynb<br/>Build dimensions and facts"]
+    SP --> GOLD
+    SILVERCSV --> GOLD
+    GOLD --> DIMS["dim_players<br/>dim_maps<br/>dim_game_modes<br/>dim_date"]
+    GOLD --> FACT["fact_player_matches"]
+    GOLD --> GOLDCVS["Gold Layer/*.csv"]
 ```
 
-Run the notebooks with the same Python environment that has these packages installed.
+The Silver tables are stored in the `pubg_silver` database. The Gold loader creates and writes the star schema in `pubg_gold` (or the database configured by `GOLD_DB_NAME`).
 
-## Configuration
+## Tech stack
 
-Create or update the `.env` file in the ETL project folder. Do not commit this file; it is excluded by `.gitignore`.
+- Python
+- Pandas and NumPy
+- SQLAlchemy and PyMySQL
+- MySQL
+- Requests
+- Jupyter Notebooks
+
+## Repository structure
+
+| Path | Purpose |
+|---|---|
+| `1. load.ipynb` | Calls the PUBG API and saves downloaded JSON under `Bronze Layer/`. |
+| `convert_pubg_matches.py` | Reads match JSON and creates one flattened participant row per participant in `pubg_participants.csv`. |
+| `2. bronze.ipynb` | Loads and inspects `pubg_participants.csv` in a DataFrame. |
+| `3. silver.ipynb` | Transforms the source DataFrame into match, roster, and participant DataFrames; loads Silver MySQL tables and exports CSVs. |
+| `4. gold.ipynb` | Builds dimension and fact DataFrames, adds surrogate keys, loads Gold MySQL tables, and exports CSVs. |
+| `requirements.txt` | Python dependencies for running the converter and notebooks. |
+| `Bronze Layer/` | Local raw JSON output from the extraction notebook. |
+| `Silver Layer/` | Local CSV exports: `silver_matches.csv`, `silver_rosters.csv`, and `silver_participants.csv`. |
+| `Gold Layer/` | Local dimension and fact CSV exports from the Gold notebook. |
+| `pubg_participants.csv` | Generated intermediate CSV consumed by the Bronze and Silver notebooks. |
+| `.env` | Local API and database configuration; keep private and do not commit. |
+
+Generated data folders and CSVs may be absent from a fresh clone; the pipeline creates them as it runs.
+
+## Gold star schema
+
+**Fact grain:** one row per player per match.
+
+| Table | Key | Role |
+|---|---|---|
+| `fact_player_matches` | `fact_sk` primary key; dimension foreign keys | Player-match measures such as kills, assists, damage, placement, and survival time. |
+| `dim_players` | `player_sk` | Player identifier and name. |
+| `dim_maps` | `map_sk` | Map name. |
+| `dim_game_modes` | `mode_sk` in MySQL; the CSV DataFrame uses `game_mode_sk` | Game mode and its match context. |
+| `dim_date` | `date_sk` | Calendar attributes; `date_sk` is the integer `YYYYMMDD` date key. |
+
+The fact table references the player, map, game-mode, and date dimensions. Silver uses primary and foreign keys to keep match, roster, and participant records normalized.
+
+## Setup and execution
+
+### 1. Clone and install
+
+```powershell
+git clone https://github.com/hvzick/PUBG-ETL.git
+Set-Location PUBG-ETL
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Install and start MySQL separately. Use the same Python environment as the Jupyter kernel.
+
+### 2. Configure credentials
+
+Create a `.env` file in the project root:
 
 ```dotenv
 PUBG_API_KEY=your_pubg_api_key
@@ -32,80 +101,46 @@ DB_PASSWORD=your_mysql_password
 DB_HOST=localhost
 DB_PORT=3306
 DB_NAME=pubg_silver
-# Optional; defaults to pubg_gold
 GOLD_DB_NAME=pubg_gold
 ```
 
-`PUBG_API_KEY` is required by the extraction notebook. The Silver and Gold loaders use `DB_USER`, `DB_PASSWORD`, `DB_HOST`, and `DB_PORT`. `DB_NAME` selects the Silver database and defaults to `pubg_silver`; `GOLD_DB_NAME` selects the Gold database and defaults to `pubg_gold`.
+`PUBG_API_KEY` is used by the extraction notebook. The database loaders require `DB_USER` and `DB_PASSWORD`; `DB_HOST`, `DB_PORT`, `DB_NAME`, and `GOLD_DB_NAME` default to `localhost`, `3306`, `pubg_silver`, and `pubg_gold` respectively. The MySQL account needs permission to create the Gold database and tables.
 
-## Run the ETL
+### 3. Extract and flatten match data
 
-### 1. Extract raw JSON
+1. Open `1. load.ipynb` from the project root and run its cells. It saves raw JSON under `Bronze Layer/`.
+2. The converter reads `raw_pubg_data/match_*.json`, so make those match files available at that path before running it. The current extractor writes to `Bronze Layer/`; copy the downloaded match JSON before running the converter:
 
-Open `1. load.ipynb` and run its cells from the ETL project folder. The notebook currently uses the `steam` shard and requests up to five sample matches. Change `SHARD` or the `extract_matches(limit=5)` call in the notebook if needed.
+   ```powershell
+   New-Item -ItemType Directory raw_pubg_data -Force | Out-Null
+   Copy-Item "Bronze Layer\match_*.json" raw_pubg_data\
+   ```
+3. Run the converter:
 
-Raw files are written to `raw_pubg_data/`:
+   ```powershell
+   python convert_pubg_matches.py
+   ```
 
-- `match_<match_id>.json` — match attributes and included participants, rosters, and asset metadata.
-- `telemetry_<match_id>.json` — telemetry events downloaded from the match asset URL when one is available.
+   It writes `pubg_participants.csv` in the project root.
+4. Run `2. bronze.ipynb` to inspect the participant DataFrame.
 
-This step requires network access and a valid PUBG API key.
+### 4. Transform and load Silver
 
-### 2. Create the participant CSV
+1. Run `3. silver.ipynb` from the project root to build the three Silver DataFrames and CSV exports.
+2. The Silver schema cell contains SQL as a Python string; it displays the DDL but does not execute it. Run that DDL in MySQL to create `pubg_silver` and its tables before running the Silver loader cell.
+3. The loader appends rows with new primary keys in parent-to-child order: matches, rosters, then participants. Existing rows are left unchanged. It does not migrate an existing table schema.
 
-From the ETL project folder, run:
+### 5. Build and load Gold
 
-```powershell
-python convert_pubg_matches.py
-```
+Run `4. gold.ipynb` from the project root after Silver CSVs and MySQL tables are available. The notebook builds the dimensions and fact DataFrame, creates the Gold database and tables if needed, appends rows that are not already loaded, and writes CSV exports under `Gold Layer/`.
 
-The script reads `raw_pubg_data/match_*.json` and writes `pubg_participants.csv` in the project root. It creates one row per participant, with match attributes, flattened player statistics, and roster/team fields. Telemetry JSON is not included in this CSV, and this repository does not include a telemetry-to-CSV converter.
+## Engineering highlights and future improvements
 
-To load the CSV into pandas:
+- Normalizes match, roster, and participant data into separate Silver tables with relational keys.
+- Generates surrogate keys for Gold dimensions and uses `YYYYMMDD` as the date key.
+- Uses append-only loading with existing-key checks to support safe reruns and incremental data loads.
+- Potential next steps: automate orchestration and retries, add data-quality checks and tests, and improve monitoring and load reporting.
 
-```python
-import pandas as pd
+## Security
 
-df = pd.read_csv("pubg_participants.csv")
-```
-
-### 3. Inspect the Bronze inputs
-
-Run `2. bronze.ipynb` to load `pubg_participants.csv` into `df` and inspect the extracted participant data.
-
-### 4. Create the Silver MySQL schema
-
-The Silver notebook contains `CREATE TABLE` statements in a Python triple-quoted string. That cell only defines/displays the SQL; it does not execute it. Run the statements in a MySQL client first, using the `pubg_silver` database.
-
-The schema defines:
-
-- `silver_matches`: one row per match, with `match_id` as the primary key.
-- `silver_rosters`: one row per roster, with `roster_id` as the primary key and a foreign key to `silver_matches`.
-- `silver_participants`: one row per participant, with `participant_id` as the primary key and foreign keys to `silver_matches` and `silver_rosters`.
-
-### 5. Transform and load Silver tables
-
-Run `3. silver.ipynb` from the top so it reads the CSV, rebuilds the three Silver DataFrames, and then runs the MySQL load cell. The loader appends only rows whose primary keys are not already present, in parent-to-child order: matches, rosters, then participants. Existing rows are left unchanged, so rerunning after a partial or complete load is safe.
-
-The DataFrame column names must match the MySQL table columns. Match duration and participant survival time are kept in seconds. UTC timestamps are converted to timezone-naive UTC values for MySQL `DATETIME` columns.
-
-The load uses `if_exists="append"`; it does not update existing rows or migrate table schemas. The loader checks the existing primary keys before appending.
-
-### 6. Build and save Gold tables
-
-Run `4. gold.ipynb` from the project folder. Its CSV-based cells build player, map, game-mode, and date dimensions, merge their surrogate keys into the fact DataFrame, and write CSVs to `Gold Layer/`.
-
-The Gold SQL loader reads `silver_matches` and `silver_participants` from the database named by `DB_NAME`. It creates `GOLD_DB_NAME` and its Gold tables if needed, then appends missing dimension and fact rows. The MySQL user must have permission to create the Gold database and tables.
-
-## Troubleshooting
-
-- **Missing `PUBG_API_KEY`**: Add it to the project-root `.env`, then rerun the extraction setup cell.
-- **Unknown column during `to_sql`**: Compare the DataFrame columns with the actual table using `SHOW CREATE TABLE silver_matches;` (and the other Silver tables if needed). `CREATE TABLE IF NOT EXISTS` does not alter a table that already exists. Migrate or recreate an outdated schema only after confirming that existing data can be discarded or backed up.
-- **Duplicate primary key during load**: The loader skips keys already in the tables. If a duplicate still occurs, check for duplicate keys inside the transformed DataFrame or another process loading the same rows concurrently.
-- **Database connection failure**: Confirm MySQL is running, the database exists, and the `DB_*` values in `.env` are correct.
-- **CSV not found in a notebook**: Set the notebook working directory to the ETL project folder. The participant converter locates its input and output relative to its script file.
-- **Gold load fails**: Verify the Silver tables exist in `DB_NAME`, and that the configured MySQL account can create and write to `GOLD_DB_NAME`.
-
-## Data and credentials
-
-Keep API keys and database credentials in the local `.env` file, not in notebooks or source code. If a credential has been exposed, rotate it and update `.env`.
+Keep API and database credentials in the local `.env` file. Do not commit credentials or generated player data.
